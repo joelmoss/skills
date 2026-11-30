@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# pr-ready <repo> <n> [--merge]
+# pr-ready <repo> <n> [--merge] [--codex] [--accept-declined]
 #
 # Prints one status line for a pull request, saying whether it can be merged:
 #
 #   <owner/repo>#<n> READY|WAITING|BLOCKED|MERGED|CLOSED head=<sha> checks=… threads=… reviews=… merge=… [| reasons]
 #
 # READY means: the head commit was pushed at least a minute ago, no check failing or pending,
-# Copilot has reviewed the head commit when the base branch's rulesets require it, no open review
-# thread, no unanswered review body (see below), no new PR comment from anyone but the author, no
-# pending review request, and GitHub reports the merge state as CLEAN or HAS_HOOKS.
+# Copilot has reviewed the head commit when the base branch's rulesets require it, Codex has
+# completed a review of the head commit with no unresolved findings when it is expected (below), no
+# open review thread, no unanswered review body (see below), no new PR comment from anyone but the
+# author, no pending review request, and GitHub reports the merge state as CLEAN or HAS_HOOKS.
+#
+# Codex: expected when --codex is passed (or PR_READY_CODEX=1), or once Codex has commented on the
+# PR. Its state comment (`codex-review-state:v1 {…}`) is the source of truth: the PR WAITs until
+# its `code_review.commit_sha` is the head and its `status` is completed, and is BLOCKED while it
+# reports `has_unresolved_findings` or a `failed` status. Pass --codex for a repo whose PRs Codex
+# always reviews, so the PR waits even before Codex's first comment appears. A 👍 reaction from
+# Codex on the PR, given after the head commit was pushed, counts as a completed review with no
+# findings (Codex reacts instead of commenting when it has nothing to say). Codex's review
+# bodies are an overview of its threads, so like Copilot's they are not "unanswered reviews".
+#
+# Declined Codex findings: Codex keeps `has_unresolved_findings` set until it reviews a new head,
+# even after a finding is answered with a won't-fix reply and its thread resolved. When every
+# thread Codex opened on the PR is resolved and has a reply from the PR author, the review shows
+# as `codex:declined` instead of `codex:findings`. That still BLOCKS, unless --accept-declined is
+# passed: pass it only when the user has OK'd merging over those declined findings.
 #
 # Review bodies: a reviewer can raise findings in the review's own text, with no thread to resolve
 # (review bots do this for findings outside the diff). A review blocks while its reviewer's latest
@@ -38,14 +54,24 @@
 set -uo pipefail
 
 COPILOT_LOGIN="copilot-pull-request-reviewer"
+CODEX_LOGIN_RE="codex"
 SETTLE_SECONDS=60
 
 die() { echo "pr-ready: $*" >&2; exit 3; }
 
-[ $# -ge 2 ] || die "usage: pr-ready <repo> <n> [--merge]"
-repo=$1 n=$2 merge=${3:-}
+[ $# -ge 2 ] || die "usage: pr-ready <repo> <n> [--merge] [--codex] [--accept-declined]"
+repo=$1 n=$2
+shift 2
+merge="" codex_flag=${PR_READY_CODEX:-0} accept_declined=0
+for opt in "$@"; do
+  case $opt in
+    --merge) merge=--merge ;;
+    --codex) codex_flag=1 ;;
+    --accept-declined) accept_declined=1 ;;
+    *) die "unknown option: $opt" ;;
+  esac
+done
 [[ $n =~ ^[0-9]+$ ]] || die "PR number must be numeric: $n"
-[ -z "$merge" ] || [ "$merge" = --merge ] || die "unknown option: $merge"
 if [[ $repo != */* ]]; then
   owner=$(gh repo view --json owner --jq .owner.login 2>/dev/null) ||
     die "bare repo name '$repo' needs to run inside a clone; pass owner/name instead"
@@ -57,11 +83,12 @@ pr=$(gh api graphql -F n="$n" -f o="$owner" -f r="$name" -f query='
   query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
     state isDraft mergeStateStatus headRefOid baseRefName author{login}
     commits(last:1){nodes{commit{committedDate}}}
-    reviewThreads(first:100){nodes{isResolved}}
+    reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{author{login}}}}}
     reviews(last:100){nodes{author{login} commit{oid} state body submittedAt}}
     reviewRequests(first:20){nodes{requestedReviewer{
       ... on User{login} ... on Bot{login} ... on Team{slug}}}}
-    comments(last:50){nodes{author{__typename login} createdAt}}
+    comments(last:50){nodes{author{__typename login} createdAt body}}
+    reactions(last:50,content:THUMBS_UP){nodes{user{login} createdAt}}
   }}}' --jq '.data.repository.pullRequest' 2>&1) || die "GraphQL query failed: $pr"
 [ "$pr" != null ] || die "$repo#$n not found"
 q() { jq -r "$1" <<<"$pr"; }
@@ -107,6 +134,50 @@ else
   age=0
 fi
 
+# Codex reports through one state comment it edits in place. Expected when asked for, or once it
+# has said anything on this PR.
+codex_blocked=""
+codex_seen=$(jq -r --arg c "$CODEX_LOGIN_RE" \
+  'any(.comments.nodes[], .reviews.nodes[]; (.author.login // "")|test($c))' <<<"$pr")
+if [ "$codex_flag" = 1 ] || [ "$codex_seen" = true ]; then
+  codex=$(jq -c --arg c "$CODEX_LOGIN_RE" '[.comments.nodes[]
+      | select((.author.login // "")|test($c)) | .body
+      | capture("codex-review-state:v1 (?<j>\\{.*?\\}\\}) -->")? | .j | fromjson? | .code_review]
+    | last // empty' <<<"$pr")
+  codex_sha=$(jq -r '.commit_sha // ""' <<<"${codex:-null}")
+  codex_status=$(jq -r '.status // ""' <<<"${codex:-null}")
+  codex_open=$(jq -r '.has_unresolved_findings // false' <<<"${codex:-null}")
+  # A 👍 on the PR is Codex's clean review when it posts no state comment: it counts once it was
+  # given after the head commit was pushed.
+  codex_thumbs=$(jq -r --arg c "$CODEX_LOGIN_RE" --arg t "${pushed:-9999}" \
+    'any(.reactions.nodes[]; ((.user.login // "")|test($c)) and .createdAt >= $t)' <<<"$pr")
+  if { [ -z "$codex" ] || [ "$codex_sha" != "$head" ]; } && [ "$codex_thumbs" = true ]; then
+    codex_s=codex:ok
+  elif [ -z "$codex" ] || [ "$codex_sha" != "$head" ]; then
+    codex_s=codex:waiting missing+=("codex (on the head)")
+  elif [ "$codex_status" = failed ]; then
+    codex_s=codex:failed codex_blocked="Codex's review of the head failed"
+  elif [ "$codex_status" != completed ]; then
+    codex_s=codex:$codex_status missing+=("codex (${codex_status:-not started})")
+  elif [ "$codex_open" = true ]; then
+    # Declined: Codex opened at least one thread, and every one is resolved with an author reply.
+    codex_declined=$(jq -r --arg c "$CODEX_LOGIN_RE" '.author.login as $a |
+      [.reviewThreads.nodes[]|select((.comments.nodes[0].author.login // "")|test($c))] as $t |
+      ($t|length) > 0 and all($t[]; .isResolved
+        and any(.comments.nodes[1:][]; .author.login==$a))' <<<"$pr")
+    if [ "$codex_declined" = true ]; then
+      codex_s=codex:declined
+      [ "$accept_declined" = 1 ] ||
+        codex_blocked="Codex's findings on the head were all declined; merge over them with --accept-declined only if the user OKs it"
+    else
+      codex_s=codex:findings codex_blocked="Codex has unresolved findings on the head"
+    fi
+  else
+    codex_s=codex:ok
+  fi
+  if [ "$reviews_s" = none-expected ]; then reviews_s=$codex_s; else reviews_s+=",$codex_s"; fi
+fi
+
 open_threads=$(q '[.reviewThreads.nodes[]|select(.isResolved|not)]|length')
 requested=$(q '[.reviewRequests.nodes[].requestedReviewer|(.login // .slug)]|join(",")')
 # PR comments (not review threads) since the head commit, from people other than the author. Bot
@@ -116,9 +187,10 @@ new_comments=$(jq -r '(.commits.nodes[0].commit.committedDate) as $t | .author.l
   [.comments.nodes[]|select(.createdAt > $t and .author.login != $a
     and .author.__typename != "Bot")]|length' <<<"$pr")
 # Reviewers with a review that needs an answer (see the header).
-review_bodies=$(jq -r --arg cp "$COPILOT_LOGIN" '.author.login as $a |
+review_bodies=$(jq -r --arg cp "$COPILOT_LOGIN" --arg cx "$CODEX_LOGIN_RE" '.author.login as $a |
   ([.comments.nodes[]|select(.author.login==$a)|.createdAt]|max) as $replied |
-  [.reviews.nodes[]|select(.author.login!=$a and .author.login!=$cp)] as $rs |
+  [.reviews.nodes[]|select(.author.login!=$a and .author.login!=$cp
+    and ((.author.login // "")|test($cx)|not))] as $rs |
   ([$rs[]|select(.state=="CHANGES_REQUESTED" or .state=="APPROVED")]|group_by(.author.login)
     |map(max_by(.submittedAt))) as $verdicts |
   ([$verdicts[]|select(.state=="CHANGES_REQUESTED")|.author.login]
@@ -137,13 +209,18 @@ for _ in 1 2 3; do
   merge_state=$(gh pr view "$n" -R "$repo" --json mergeStateStatus --jq .mergeStateStatus 2>/dev/null || echo UNKNOWN)
 done
 draft=$(q .isDraft)
+# A rebase merge can't replay merge commits: GitHub refuses with "This branch can't be rebased".
+merge_commits=$(gh api "repos/$repo/pulls/$n/commits?per_page=100" --paginate \
+  --jq '[.[]|select((.parents|length) > 1)]|length' 2>/dev/null | awk '{s+=$1} END {print s+0}')
 
 blocked=() waiting=()
 [ -n "$failing" ] && blocked+=("failing checks: $failing")
 [ "$open_threads" -gt 0 ] && blocked+=("$open_threads open review thread(s)")
 [ "$new_comments" -gt 0 ] && blocked+=("$new_comments new PR comment(s)")
 [ -n "$review_bodies" ] && blocked+=("unanswered review from $review_bodies")
+[ -n "$codex_blocked" ] && blocked+=("$codex_blocked")
 [ "$draft" = true ] && blocked+=("draft")
+[ "$merge_commits" -gt 0 ] && blocked+=("$merge_commits merge commit(s): a rebase merge is impossible; flatten the branch and push, or ask the user to squash")
 case $merge_state in
   DIRTY) blocked+=("merge conflicts") ;;
   BEHIND) blocked+=("behind base; update the branch") ;;
