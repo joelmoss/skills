@@ -16,7 +16,7 @@ Arguments, all optional, in any order: an effort level for `/code-review` (`low`
 - Confirm `git diff <base>...HEAD` is non-empty, and capture `git log --oneline <base>..HEAD`.
 - Make a fresh output folder in the session scratchpad with `mktemp -d <scratchpad>/review-allXXXX`. Every reviewer writes there, each to its own file.
 
-Size the diff with `git diff --shortstat <base>...HEAD`. Over **2,000 changed lines or 50 files**, the diff is **too big to cover well**. Each reviewer then reads only a part of it, and different runs read different parts: on #843 (270 files, about 33k lines), two independent reviewers' bug findings barely overlapped with the PR bot's nine. When the diff is that big, tell the user straight away:
+Size the diff with `git diff --shortstat <base>...HEAD`. Over **2,000 changed lines or 50 files**, the diff is **too big to cover well**. Each reviewer then reads only a part of it, and different runs read different parts: on one 270-file, 33k-line PR, two independent reviewers' bug findings barely overlapped with the PR bot's nine. When the diff is that big, tell the user straight away:
 - its size against the limit;
 - that the reviews will sample it, not cover it, so a PR bot will still find its own share;
 - a suggested split into PRs that each fit the limit, drawn from the commit list and the changed paths: for example design docs, daemon or backend, app, and user docs, each one reviewable and mergeable alone.
