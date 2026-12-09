@@ -1,6 +1,6 @@
 ---
 name: watch-pr
-description: Watch the current PR for CI and reviews
+description: Watch the current PR's CI and reviews, address new feedback, and rebase-merge the PR once pr-ready reports READY. Use when the user asks to watch, babysit or land a PR.
 ---
 
 # Watch PR
