@@ -114,6 +114,27 @@ def probe(d, plan, tag, submission=None):
         return binary(result["points"], len(plan["checks"]))
 
 
+def validate_guidance(tree, docs, plain):
+    for name in docs:
+        path = safe(name)
+        allowed = path.suffix.lower() in {".md", ".mdc", ".rst"} or (
+            name in plain and (path.suffix.lower() == ".txt" or
+                               path.name in {".cursorrules", ".windsurfrules", ".clinerules"}))
+        require(allowed, f"unsupported guidance: {name}")
+        p = tree / path
+        require(p.parent.resolve() == p.parent, f"linked parent: {name}")
+        if p.is_symlink():
+            target = p.resolve(strict=True).relative_to(tree).as_posix()
+            require(target in docs, f"undeclared guidance target: {target}")
+        if p.exists():
+            require(p.is_file() and not p.stat().st_mode & 0o111 and
+                    "\x00" not in p.read_text(encoding="utf-8"), f"expected text: {name}")
+    for name, p in files(tree):
+        if name not in docs and p.is_symlink():
+            require(p.resolve().relative_to(tree).as_posix() not in docs,
+                    f"undeclared alias of guidance: {name}")
+
+
 def prepare(d, source):
     root = Path(git("rev-parse", "--show-toplevel")).resolve()
     require(root == Path.cwd(), "run prepare from the repository root")
@@ -152,8 +173,9 @@ def prepare(d, source):
     for name in hidden:
         p = reference / safe(name)
         require(p.is_file() and p.resolve() == p, f"missing or linked target: {name}")
-    for name in docs:
-        safe(name)
+    plain = set(plan.get("plain_text_rules", []))
+    require(plain <= docs, "plain_text_rules must be listed in guidance")
+    validate_guidance(reference, docs, plain)
     seen = set()
     for label, c in plan["conditions"].items():
         tree = d / label
@@ -170,17 +192,16 @@ def prepare(d, source):
             with tempfile.TemporaryDirectory(dir=d) as tmp:
                 src = Path(tmp) / "docs"
                 export(c["ref"], src)
+                validate_guidance(src, docs, plain)
                 for name in docs:
                     p = src / name
                     if not p.exists() and not p.is_symlink():
                         continue
-                    require(p.is_symlink() or (p.is_file() and not p.stat().st_mode & 0o111),
-                            f"expected guidance file: {name}")
                     target = tree / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy(p, target, follow_symlinks=False)
                     seen.add(name)
-        manifest(tree)
+        validate_guidance(tree, docs, plain)
         (tree / entry(plan, label)).read_text(encoding="utf-8")
     require(not (docs - seen), f"unmatched guidance: {docs - seen}")
     hashes = {label: manifest(d / label) for label in [*plan["conditions"], "reference"]}

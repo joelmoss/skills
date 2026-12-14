@@ -14,6 +14,10 @@ scoped files, rules, skills and references under test, including deleted files. 
 paths. Keep dependencies, fixtures and other executable inputs constant. For non-file rules
 or provider settings, hold them fixed or design another experiment. Use snapshots without
 credentials, private memories, submodules or links outside the tree.
+Only vary UTF-8 `.md`, `.mdc` and `.rst` documents. For `.txt`, `.cursorrules`,
+`.windsurfrules` or `.clinerules`, also list each path under `plain_text_rules`.
+Declare both aliases and targets. Exclude any document used as runtime data or build input
+from the comparison, even if its extension qualifies.
 
 Adapt this example as an external `plan.json`. Use canonical absolute host paths for adapter
 files. Each command argument matching an `inputs` path mounts that file read-only in that
