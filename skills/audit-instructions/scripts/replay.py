@@ -230,6 +230,14 @@ def prepare(d, source, receipts):
     seal(d / "registration.json", receipts / "registration.sha256")
 
 
+def reported_writes(result, targets):
+    pending = set(result.get("pending_writes", []))
+    require(not pending or result["timed_out"] is True, "pending write without timeout")
+    reported = set(result["writes"]) | pending
+    require(reported <= set(targets), "unexpected write")
+    return reported
+
+
 def run(d, plan, trees, key, receipts):
     sessions = set()
     for tag, label in key.items():
@@ -248,20 +256,21 @@ def run(d, plan, trees, key, receipts):
                 "wrong model or missing trace")
         for path in result["reads"] + result["writes"]:
             (repo / safe(path)).resolve().relative_to(repo)
-        require(set(result["writes"]) <= set(plan["targets"]), "unexpected write")
+        reported = reported_writes(result, plan["targets"])
         current = manifest(repo)
         save(out / "submission.json", current)
         patch = []
         for name in plan["targets"]:
             if name not in current:
                 continue
-            require(name in result["writes"] and current.pop(name)[0] != "link",
+            require(name in reported and current.pop(name)[0] != "link",
                     f"unreported or linked submission: {name}")
             text = (repo / name).read_text()
             patch.extend(difflib.unified_diff([], text.splitlines(True), "/dev/null", name))
         require(current == trees[label], "unexpected tree change")
-        save(out / "trace.json", {k: result[k] for k in
-                                 ("session", "reads", "writes", "searches", "timed_out")})
+        trace = {k: result[k] for k in ("session", "reads", "writes", "searches", "timed_out")}
+        trace["pending_writes"] = result.get("pending_writes", [])
+        save(out / "trace.json", trace)
         # Keep submission identifiers and absolute paths out of the judge input.
         diff = "".join(patch).replace(str(repo), "[repo]").replace(tag, "[id]")
         diff = re.sub(r"(?im)^.*(?:\.md\b|/Users/|/private/|/home/|\bADR\b).*$",

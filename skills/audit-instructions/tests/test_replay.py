@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import replay
+import claude_worker
 from test_sandbox import local_plan
 
 
@@ -35,6 +36,30 @@ class Guidance(unittest.TestCase):
             (root / "config.js").symlink_to(doc.name)
             with self.assertRaisesRegex(ValueError, "undeclared alias"):
                 replay.validate_guidance(root, docs, {doc.name})
+
+
+class Timeout(unittest.TestCase):
+    def test_only_pending_authorised_writes_survive_timeout(self):
+        init = dict(type="system", subtype="init", model="fixture", tools=claude_worker.TOOLS,
+                    skills=[], mcp_servers=[], plugins=[], permissionMode="dontAsk",
+                    cwd=str(Path.cwd()), session_id="test")
+        call = dict(type="tool_use", name="Write", input={"file_path": "answer.py"}, id="1")
+        events = [init, dict(type="assistant", message=dict(content=[call]))]
+
+        def audit():
+            return claude_worker.audit("\n".join(map(json.dumps, events)), "fixture",
+                                       {"answer.py"}, True)
+
+        result = audit()
+        self.assertEqual(result["writes"], [])
+        self.assertEqual(replay.reported_writes(result, ["answer.py"]), {"answer.py"})
+        with self.assertRaises(ValueError):
+            replay.reported_writes(result, ["other.py"])
+        with self.assertRaises(ValueError):
+            replay.reported_writes(dict(result, timed_out=False), ["answer.py"])
+        failed = dict(type="tool_result", tool_use_id="1", is_error=True)
+        events.append(dict(type="user", message=dict(content=[failed])))
+        self.assertEqual(replay.reported_writes(audit(), ["answer.py"]), set())
 
 
 class Study(unittest.TestCase):

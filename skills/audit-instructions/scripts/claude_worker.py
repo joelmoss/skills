@@ -126,6 +126,7 @@ def audit(raw, model, targets, timed_out):
                 raise ValueError("unsupported tool event")
     if not timed_out and (not finished or pending):
         raise ValueError("incomplete Claude transcript")
+    report["pending_writes"] = [path for name, _, path in pending.values() if name == "Write"]
     return report
 
 

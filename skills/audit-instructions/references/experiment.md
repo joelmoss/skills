@@ -113,6 +113,8 @@ for diagnostics. Nonzero means infrastructure failure. The runner adds 30 second
   `{model,session,reads,writes,searches,timed_out,transcript}`. Use the exact system text and
   a fresh session without auto-instructions, memory, skills or external tools. Log relative paths,
   search arguments and returned content, and raw events. Keep partial work at timeout.
+  Return confirmed writes in `writes`. At timeout only, list authorised attempts still awaiting
+  a tool result in `pending_writes`. Only regular target files present on disk count.
 - Probe, cwd a fresh grading tree: `{checks,timeout}` to `{"points":[1,0,...]}` plus optional
   evidence. Run fixed checks in order and count missing, failing or empty submissions as zero
   for the affected checks. Validate the harness against known bad examples too.
