@@ -43,13 +43,13 @@ def classify(path):
     dirs = parts[:-1]
     suffix = path.suffix.lower()
     provider = any(d in PROVIDERS for d in dirs)
+    if name == "memory.md" or (provider and "memory" in dirs):
+        return "memory"
     if name in CONFIG or (provider and (".github" not in dirs or
             name.startswith(("copilot", "settings", "mcp"))) and suffix in {
         ".json", ".jsonc", ".toml", ".yaml", ".yml", ".json5"
     }):
         return "settings"
-    if name == "memory.md" or (provider and "memory" in dirs):
-        return "memory"
     if (name == "skill.md" or name.endswith((".instructions.md", ".prompt.md", ".agent.md"))
             or suffix == ".mdc" or (provider and any(
                 d in {"agents", "rules", "skills", "commands", "prompts", "instructions",
@@ -215,11 +215,15 @@ def inventory(root, memories):
             if not target.is_file():
                 issues.append({"type": "not-regular", "path": name})
                 continue
+            # A symlink can reach a memory store omitted from the directory walk.
+            if classify(target.relative_to(base)) == "memory" or any(
+                    target.is_relative_to(m) for m in memories):
+                kind = "memory"
             groups[target].append({"path": name, "kind": kind, "state": state})
 
         for target, entries in sorted(groups.items()):
             canonical = str(target if external else target.relative_to(base))
-            priority = ("root", "scoped", "conditional", "memory", "settings", "reference")
+            priority = ("memory", "root", "scoped", "conditional", "settings", "reference")
             entries.sort(key=lambda e: (priority.index(e["kind"]), e["path"] != canonical))
             info = target.stat()
             item = {**entries[0], "bytes": info.st_size, "aliases": entries[1:]}
@@ -228,7 +232,7 @@ def inventory(root, memories):
             files.append(item)
             totals[item["kind"]] += info.st_size
             kinds = {e["kind"] for e in entries}
-            if external or "memory" in kinds or any(target.is_relative_to(m) for m in memories):
+            if "memory" in kinds:
                 item["mtime_ns"] = info.st_mtime_ns
                 continue
             data = target.read_bytes()
