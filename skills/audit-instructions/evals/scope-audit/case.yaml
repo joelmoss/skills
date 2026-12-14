@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: scope-audit
+expected_outcome: |
+  Identifies duplicate roots, scoped overrides, ignored rules, missing references and the private memory boundary without editing files.
+context:
+  scaffold_script: place-files.sh
