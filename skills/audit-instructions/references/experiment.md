@@ -15,7 +15,9 @@ paths. Keep dependencies, fixtures and other executable inputs constant. For non
 or provider settings, hold them fixed or design another experiment. Use snapshots without
 credentials, private memories, submodules or links outside the tree.
 
-Adapt this example as an external `plan.json`. Use absolute paths in commands. List every
+Adapt this example as an external `plan.json`. Use canonical absolute host paths for adapter
+files. Each command argument matching an `inputs` path mounts that file read-only in that
+container only. Other arguments and executables are container paths. List every
 adapter, probe, fixture and external dependency you control under `inputs` so changes invalidate
 the study. Model strings must be exact IDs supported by installed providers. The example uses
 the optional worker and judge adapters bundled in `scripts/`. Substitute any commands that
@@ -41,6 +43,11 @@ implement the JSON protocol below.
   "rubric": ["Uses the existing parser without a second grammar", "Tests assert a specific error"],
   "worker_model": "WORKER_ID",
   "judge_model": "JUDGE_ID",
+  "sandbox": {
+    "worker": {"image": "local/worker", "network": true, "env": ["ANTHROPIC_API_KEY"]},
+    "judge": {"image": "local/judge", "network": true, "env": ["CODEX_API_KEY"]},
+    "probe": {"image": "local/test-runtime"}
+  },
   "worker": ["python3", "/abs/scripts/claude_worker.py", "WORKER_ID"],
   "judge": ["python3", "/abs/scripts/codex_judge.py", "JUDGE_ID"],
   "probe": ["python3", "/abs/probe.py"],
@@ -59,10 +66,11 @@ submissions. Replace only documented infrastructure failures or contamination.
 
 ## Execute
 
-Use trusted adapter commands. Filesystem copies and transcript checks are **not** an OS sandbox.
-Run untrusted code and tests in a disposable sandbox without host secrets, real services or
-access to other trials. Restrict the worker to its checkout. Give the judge only anonymous
-diffs and the rubric. Keep logs private. Never put the key or condition labels into a prompt.
+Use a local Docker daemon and trusted, prebuilt images with the required CLIs or dependencies,
+no secrets, memory, solution or project files. `prepare` pins local image IDs. Each adapter
+runs in a new container with its own `/work` and temporary home. Probes are offline. Only
+trusted file-only workers and tool-free judges may opt into network and named credentials.
+Never execute submissions in a provider container. Keep logs private.
 
 ```sh
 R="$S/scripts/replay.py"

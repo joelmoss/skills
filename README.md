@@ -19,3 +19,9 @@ npx skills add ~/dev/skills -g -a claude-code -a codex
 
 Each skill is a folder under `skills/` holding a `SKILL.md` with `name` and
 `description` frontmatter.
+
+## Testing audit-instructions
+
+Run `python3 -B -m unittest discover -s skills/audit-instructions/tests -v`.
+The suite uses temporary Git repositories and a local Docker daemon with `python:3.12-slim`
+already installed (override with `REPLAY_TEST_IMAGE`). It needs no provider accounts or network.

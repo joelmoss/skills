@@ -13,6 +13,8 @@ import subprocess
 import tarfile
 import tempfile
 
+import sandbox
+
 
 def require(ok, message):
     if not ok:
@@ -92,16 +94,6 @@ def export(ref, root):
     manifest(root)
 
 
-def call(cmd, request, cwd, log):
-    require(isinstance(cmd, list) and cmd, "expected an argv array")
-    with log.with_suffix(".stderr").open("x") as err:
-        r = subprocess.run(cmd, cwd=cwd, input=json.dumps(request).encode(),
-                           stdout=subprocess.PIPE, stderr=err, timeout=request["timeout"] + 30)
-    log.write_bytes(r.stdout)
-    require(r.returncode == 0, f"adapter failed: {log}")
-    return load(log)
-
-
 def binary(points, count):
     require(isinstance(points, list) and len(points) == count and
             all(type(x) is int and x in (0, 1) for x in points), "invalid scores")
@@ -118,7 +110,7 @@ def probe(d, plan, tag, submission=None):
                 if (submission / name).is_file():
                     shutil.copy(submission / name, repo / name)
         request = {"checks": plan["checks"], "timeout": plan["timeout"]}
-        result = call(plan["probe"], request, repo, d / f"{tag}.probe.json")
+        result = sandbox.call(plan, "probe", request, repo, d / f"{tag}.probe.json")
         return binary(result["points"], len(plan["checks"]))
 
 
@@ -144,8 +136,9 @@ def prepare(d, source):
         c["ref"] = revision(c["ref"])
     for cmd in ("worker", "judge", "probe"):
         require(isinstance(plan[cmd], list) and plan[cmd], f"missing argv: {cmd}")
+    sandbox.configure(plan)
     plan["inputs"] = {str(Path(p).resolve()): sha(Path(p).read_bytes())
-                      for p in plan.get("inputs", []) + [__file__]}
+                      for p in plan.get("inputs", []) + [__file__, sandbox.__file__]}
     d.mkdir(mode=0o700, parents=True)
     reference = d / "reference"
     export(plan["base"], reference)
@@ -214,7 +207,7 @@ def run(d, plan, trees):
         request = dict(system=system, task=plan["task"], targets=plan["targets"],
                        timeout=plan["timeout"])
         save(out / "request.json", request)
-        result = call(plan["worker"], request, repo, out / "worker.json")
+        result = sandbox.call(plan, "worker", request, repo, out / "worker.json")
         require(result["session"] and result["session"] not in sessions, "reused session")
         sessions.add(result["session"])
         require(result["model"] == plan["worker_model"] and result["transcript"],
@@ -252,7 +245,7 @@ def grade(d, plan):
                    rubric=plan["rubric"], timeout=plan["timeout"])
     save(d / "judge-input.json", request)
     with tempfile.TemporaryDirectory(dir=d) as tmp:
-        response = call(plan["judge"], request, tmp, d / "judge.json")
+        response = sandbox.call(plan, "judge", request, tmp, d / "judge.json")
     ratings = response["ratings"]
     require(response["model"] == plan["judge_model"] and response["transcript"]
             and ratings.keys() == request["submissions"].keys(), "invalid judgment")

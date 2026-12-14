@@ -76,9 +76,6 @@ in rubric order: 1 if satisfied, otherwise 0. No other criteria, keys or fences.
         cmd.extend(["--disable", feature])
     cmd.extend(["--json", "-"])
     with tempfile.TemporaryDirectory() as home:
-        auth = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "auth.json"
-        if auth.is_file():
-            (Path(home) / "auth.json").symlink_to(auth.resolve())
         env = dict(os.environ, HOME=home, CODEX_HOME=home)
         result = subprocess.run(cmd, input=prompt.encode(), env=env,
                                 stdout=subprocess.PIPE, timeout=req["timeout"])
