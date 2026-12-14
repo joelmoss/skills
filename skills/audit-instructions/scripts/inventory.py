@@ -89,30 +89,47 @@ def candidates(root, memory=False, exclude=()):
                     yield path, "conditional"
 
 
-def git_states(root, paths):
-    """Classify only candidates, including files hidden by directory ignores."""
-    def git(*args, data=None):
-        return subprocess.run(["git", "-C", str(root), *args], input=data,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def git(root, *args, data=None):
+    return subprocess.run(["git", "-C", str(root), *args], input=data,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
+
+def git_index(root):
+    """Find tracked project boundaries before scanning the working tree."""
     try:
-        probe = git("rev-parse", "--is-inside-work-tree")
+        probe = git(root, "rev-parse", "--is-inside-work-tree")
     except FileNotFoundError:
-        return {}
+        return None, set()
     if probe.stdout.strip() != b"true":
+        return None, set()
+    result = git(root, "ls-files", "-z", "--stage", "--", ".")
+    if result.returncode:
+        raise ValueError("cannot determine Git project boundaries")
+    tracked, submodules = set(), set()
+    for record in result.stdout.split(b"\0"):
+        if record:
+            header, name = record.split(b"\t", 1)
+            path = Path(os.fsdecode(name))
+            tracked.add(path)
+            if header.startswith(b"160000 "):
+                submodules.add(root / path)
+    return tracked, submodules
+
+
+def git_states(root, paths, tracked):
+    """Classify only candidates, including files hidden by directory ignores."""
+    if tracked is None:
         return {}
-    tracked = git("ls-files", "-z", "--cached", "--", ".")
-    ignored = git("check-ignore", "-z", "--stdin",
+    ignored = git(root, "check-ignore", "-z", "--stdin",
                   data=b"".join(os.fsencode(p) + b"\0" for p in paths))
-    if tracked.returncode or ignored.returncode not in (0, 1):
+    if ignored.returncode not in (0, 1):
         raise ValueError("cannot determine Git tracking status")
-    states = {Path(os.fsdecode(p)): label for result, label in
-              ((ignored, "ignored"), (tracked, "tracked"))
-              for p in result.stdout.split(b"\0") if p}
-    return {p: states.get(p, "untracked") for p in paths}
+    ignored_paths = {Path(os.fsdecode(p)) for p in ignored.stdout.split(b"\0") if p}
+    return {p: "tracked" if p in tracked else "ignored" if p in ignored_paths else "untracked"
+            for p in paths}
 
 
-def local_target(root, path):
+def local_target(root, path, submodules):
     """Expand one component at a time; reject an escape before inspecting its target."""
     pending = deque(path.parts)
     current = root
@@ -125,6 +142,8 @@ def local_target(root, path):
             current = current.parent
             continue
         current /= part
+        if current in submodules:
+            return None, "submodule"
         try:
             mode = current.lstat().st_mode
         except (FileNotFoundError, NotADirectoryError):
@@ -150,7 +169,7 @@ LINK = re.compile(r"""(?:\[[^\]\n]*\]\(\s*|^\s{0,3}\[[^\]]+\]:\s*)
                       (?:<([^>]+)>|((?:\\.|[^\s()\\]|\([^()]*\))+))""", re.X)
 
 
-def inspect_text(root, path, text, issues, paragraphs):
+def inspect_text(root, path, text, issues, paragraphs, submodules):
     fence = None
     block = []
 
@@ -183,7 +202,7 @@ def inspect_text(root, path, text, issues, paragraphs):
             if not value or "\0" in value:
                 continue
             dest = Path(value.lstrip("/")) if value.startswith("/") else path.parent / value
-            _, error = local_target(root, dest)
+            _, error = local_target(root, dest, submodules)
             if error == "broken":
                 issues.append({"type": "stale-link", "path": str(path), "line": number})
     flush()
@@ -194,17 +213,22 @@ def inventory(root, memories):
     paragraphs = defaultdict(set)
     hashes = defaultdict(list)
     totals = Counter()
+    tracked, submodules = git_index(root)
+    memories = [m for m in memories if not any(m.is_relative_to(s) for s in submodules)]
+    exclude = submodules.union(memories)
     for base in [root, *memories]:
         external = base != root
-        paths = dict(candidates(base, external, memories))
-        states = {} if external else git_states(base, paths)
+        paths = dict(candidates(base, external, exclude))
+        states = {} if external else git_states(base, paths, tracked)
         groups = defaultdict(list)
         for path, kind in sorted(paths.items()):
             state = states.get(path, "external" if external else "filesystem")
             if state == "ignored" and kind == "reference" and not set(path.parts) & PROVIDERS:
                 continue
             name = str(base / path if external else path)
-            target, error = local_target(base, path)
+            target, error = local_target(base, path, submodules)
+            if error == "submodule":
+                continue
             if error:
                 issues.append({"type": error + "-symlink", "path": name})
                 continue
@@ -242,7 +266,7 @@ def inventory(root, memories):
             hashes[item["sha256"]].append(item["path"])
             if kinds & {"root", "scoped", "conditional"}:
                 inspect_text(base, Path(item["path"]), data.decode("utf-8", "replace"),
-                             issues, paragraphs)
+                             issues, paragraphs, submodules)
 
     duplicates = [sorted(names) for names in hashes.values() if len(names) > 1]
     for names in sorted(duplicates):
@@ -253,6 +277,7 @@ def inventory(root, memories):
     return {
         "version": 1, "files": files, "directory_links": links,
         "memory_dirs": [str(m) for m in memories],
+        "skipped_submodules": sorted(str(s.relative_to(root)) for s in submodules),
         "bytes": sum(totals.values()), "bytes_by_kind": dict(totals),
         "issues": issues, "paragraph_duplicates": [
             {"paths": list(names), "count": count} for names, count in sorted(repeats.items())
@@ -265,6 +290,7 @@ def drift(report, baseline):
     if not isinstance(old, dict) or old.get("version") != report["version"]:
         raise ValueError("unsupported baseline")
     old.pop("drift", None)
+    old.setdefault("skipped_submodules", [])
     if old.keys() != report.keys() or not isinstance(old["files"], list):
         raise ValueError("incomplete baseline")
     before, after = ({f["path"]: f for f in r["files"]} for r in (old, report))
@@ -281,6 +307,8 @@ def drift(report, baseline):
 def human(report):
     print(f'{len(report["files"])} files, {report["bytes"]} bytes (aliases counted once)')
     print("Extra memory: " + (", ".join(report["memory_dirs"]) or "not inspected"))
+    for path in report["skipped_submodules"]:
+        print(f"skipped submodule: {path}")
     for kind, size in sorted(report["bytes_by_kind"].items()):
         print(f"{kind} ({size} bytes)")
         for f in report["files"]:
