@@ -38,6 +38,15 @@ class Guidance(unittest.TestCase):
                 replay.validate_guidance(root, docs, {doc.name})
 
 
+class Blinding(unittest.TestCase):
+    def test_preserve_program_literals_and_flag_ambiguous_lines(self):
+        code = '+if path.suffix == ".md":\n+    assert ADR == "/home/example"\n'
+        diff, lines = replay.blind_diff(code + "+# /study/abc123/repo/file abc123\n",
+                                        Path("/study/abc123/repo"), "abc123")
+        self.assertEqual(diff, code + "+# [repo]/file [id]\n")
+        self.assertEqual(lines, [1, 2])
+
+
 class Timeout(unittest.TestCase):
     def test_only_pending_authorised_writes_survive_timeout(self):
         init = dict(type="system", subtype="init", model="fixture", tools=claude_worker.TOOLS,

@@ -93,7 +93,8 @@ python3 "$R" report "$STUDY" --receipts "$RECEIPTS"
 2. `run` executes three randomised blocks of three sessions. Inspect `*/request.json`, `*/worker.json`,
    `*/trace.json` and `*/blind.diff` before grading. Separate injected text, reads, names and
    excerpts from searches. Reject outside access, hidden answers, reused sessions or unintended
-   context. Redact remaining identifying details only in blind copies, logging the reason.
+   context. Inspect `review_lines` in each trace (one-based blind diff lines). Redact only
+   identifying substrings in blind copies, logging the reason. Preserve implementation logic.
    Preserve failures. On infrastructure failure keep the directory and restart with the same
    design in a fresh directory. Do not cherry-pick successful trials.
 3. `grade` uses the independent judge and runs probes in fresh copies. Check the judge log for

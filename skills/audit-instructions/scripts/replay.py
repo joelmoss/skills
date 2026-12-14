@@ -238,6 +238,15 @@ def reported_writes(result, targets):
     return reported
 
 
+def blind_diff(diff, repo, tag):
+    # Only these identifiers are known to belong to this trial. Other matches
+    # may be program literals, so give the reviewer line numbers instead.
+    text = diff.replace(str(repo), "[repo]").replace(tag, "[id]")
+    possible = re.compile(r"\.mdc?\b|/Users/|/private/|/home/|\bADR\b", re.I)
+    review = [n for n, line in enumerate(text.splitlines(), 1) if possible.search(line)]
+    return text, review
+
+
 def run(d, plan, trees, key, receipts):
     sessions = set()
     for tag, label in key.items():
@@ -270,11 +279,8 @@ def run(d, plan, trees, key, receipts):
         require(current == trees[label], "unexpected tree change")
         trace = {k: result[k] for k in ("session", "reads", "writes", "searches", "timed_out")}
         trace["pending_writes"] = result.get("pending_writes", [])
+        diff, trace["review_lines"] = blind_diff("".join(patch), repo, tag)
         save(out / "trace.json", trace)
-        # Keep submission identifiers and absolute paths out of the judge input.
-        diff = "".join(patch).replace(str(repo), "[repo]").replace(tag, "[id]")
-        diff = re.sub(r"(?im)^.*(?:\.md\b|/Users/|/private/|/home/|\bADR\b).*$",
-                      "[reference removed]", diff)
         (out / "blind.diff").write_text(diff)
     save(receipts / "submissions.json", {
         tag: sha((d / tag / "submission.json").read_bytes()) for tag in key})
