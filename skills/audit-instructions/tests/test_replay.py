@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 from pathlib import Path
 import tempfile
@@ -5,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import replay
+from test_sandbox import local_plan
 
 
 class Guidance(unittest.TestCase):
@@ -32,3 +35,69 @@ class Guidance(unittest.TestCase):
             (root / "config.js").symlink_to(doc.name)
             with self.assertRaisesRegex(ValueError, "undeclared alias"):
                 replay.validate_guidance(root, docs, {doc.name})
+
+
+class Study(unittest.TestCase):
+    def test_offline_study_and_receipts(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        repo = root / "project"
+        repo.mkdir()
+        study = root / "study"
+        receipts = root / "receipts"
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=a@example.org",
+                            "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                            *args], cwd=repo, check=True)
+
+        git("init", "-q")
+        (repo / "AGENTS.md").write_text("old")
+        (repo / "answer.py").write_text("value = 42\n")
+        (repo / "hidden").touch()
+        git("add", ".")
+        git("commit", "-qm", "existing")
+        (repo / "AGENTS.md").write_text("new")
+        git("commit", "-qam", "proposed")
+        plan = local_plan()
+        plan.update(base="HEAD", conditions=dict(minimal=dict(text="brief"),
+                    existing=dict(ref="HEAD~1"), proposed=dict(ref="HEAD")),
+                    guidance=["AGENTS.md"], targets=["answer.py"], withhold=["hidden"],
+                    checks=["answer"], rubric=["style"], task="implement answer",
+                    worker_model="worker", judge_model="judge", inputs=[])
+        for role in plan["sandbox"]:
+            path = str(Path(__file__).with_name(role + "_fixture.py"))
+            plan[role].append(path)
+            plan["inputs"].append(path)
+        source = root / "plan.json"
+        source.write_text(json.dumps(plan))
+
+        def phase(name, *args, error=None):
+            result = subprocess.run([sys.executable, "-B", replay.__file__, name, study,
+                                     "--receipts", receipts, *args],
+                                    cwd=repo, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2 if error else 0, result.stderr)
+            if error:
+                self.assertIn(error, result.stderr)
+            return result.stdout
+
+        def tamper(name, next_phase):
+            path = study / name
+            data = path.read_bytes()
+            path.write_bytes(data + b" ")
+            phase(next_phase, error="changed " + path.name)
+            path.write_bytes(data)
+
+        phase("prepare", "--plan", source)
+        tamper("registration.json", "run")
+        tamper("key.json", "run")
+        self.assertFalse(list(study.glob("*/worker.json")))
+        phase("run")
+        tamper("registration.json", "grade")
+        tag = replay.load(study / "key.json")[0][0]
+        tamper(tag + "/submission.json", "grade")
+        phase("grade")
+        tamper("scores.json", "report")
+        tamper("key.json", "report")
+        self.assertEqual(phase("report").count("median 2 automated passes 3 / 3"), 3)

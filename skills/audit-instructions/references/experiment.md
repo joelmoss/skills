@@ -78,17 +78,19 @@ Never execute submissions in a provider container. Keep logs private.
 
 ```sh
 R="$S/scripts/replay.py"
-python3 "$R" prepare "$STUDY" --plan "$PLAN"
-python3 "$R" run "$STUDY"
-python3 "$R" grade "$STUDY"
-python3 "$R" report "$STUDY"
+python3 "$R" prepare "$STUDY" --plan "$PLAN" --receipts "$RECEIPTS"
+python3 "$R" run "$STUDY" --receipts "$RECEIPTS"
+python3 "$R" grade "$STUDY" --receipts "$RECEIPTS"
+python3 "$R" report "$STUDY" --receipts "$RECEIPTS"
 ```
 
-1. `prepare` needs a new directory. It validates reference probes and freezes revisions,
+1. `prepare` needs two new directories. Keep `$RECEIPTS` private and separate from both the
+   study and checkout. Protect its files from edits: later phases trust these external hashes.
+   Preparation commits to random assignments, validates reference probes and freezes revisions,
    manifests, input hashes and scoring. Inspect the three trees for leaked solutions, alternate
    paths, omitted docs and identical non-guidance code. Record the printed registration hash
    outside the study before sampling. Confirm each arm represents the intended instructions.
-2. `run` randomises three blocks of three sessions. Inspect `*/request.json`, `*/worker.json`,
+2. `run` executes three randomised blocks of three sessions. Inspect `*/request.json`, `*/worker.json`,
    `*/trace.json` and `*/blind.diff` before grading. Separate injected text, reads, names and
    excerpts from searches. Reject outside access, hidden answers, reused sessions or unintended
    context. Redact remaining identifying details only in blind copies, logging the reason.

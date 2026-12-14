@@ -135,7 +135,19 @@ def validate_guidance(tree, docs, plain):
                     f"undeclared alias of guidance: {name}")
 
 
-def prepare(d, source):
+def seal(path, receipt):
+    digest = sha(path.read_bytes())
+    save(receipt, digest)
+    print(path.name, "SHA256:", digest)
+
+
+def verified(path, digest):
+    data = path.read_bytes()
+    require(sha(data) == digest, f"changed {path.name}")
+    return json.loads(data)
+
+
+def prepare(d, source, receipts):
     root = Path(git("rev-parse", "--show-toplevel")).resolve()
     require(root == Path.cwd(), "run prepare from the repository root")
     require(not d.is_relative_to(root), "study must be outside the repository")
@@ -209,15 +221,16 @@ def prepare(d, source):
             for label in plan["conditions"]]
     require(code[0] == code[1] == code[2], "non-guidance trees differ")
     require(all(probe(d, plan, "reference")), "reference failed: inspect probes")
-    save(d / "registration.json", {"plan": plan, "trees": hashes})
-    print("Registration SHA256:", sha((d / "registration.json").read_bytes()))
-
-
-def run(d, plan, trees):
     rng = secrets.SystemRandom()
     order = [label for _ in range(3) for label in rng.sample(sorted(plan["conditions"]), 3)]
     key = {secrets.token_hex(8): label for label in order}
     save(d / "key.json", list(key.items()))
+    save(d / "registration.json", {"plan": plan, "trees": hashes,
+                                   "key": sha((d / "key.json").read_bytes())})
+    seal(d / "registration.json", receipts / "registration.sha256")
+
+
+def run(d, plan, trees, key, receipts):
     sessions = set()
     for tag, label in key.items():
         out = d / tag
@@ -254,14 +267,19 @@ def run(d, plan, trees):
         diff = re.sub(r"(?im)^.*(?:\.md\b|/Users/|/private/|/home/|\bADR\b).*$",
                       "[reference removed]", diff)
         (out / "blind.diff").write_text(diff)
+    save(receipts / "submissions.json", {
+        tag: sha((d / tag / "submission.json").read_bytes()) for tag in key})
     print("Inspect traces and blind.diff files for leaks before grade.")
 
 
-def grade(d, plan):
-    runs = sorted(p.parent for p in d.glob("*/blind.diff"))
-    require(len(runs) == 9, "incomplete study")
+def grade(d, plan, key, receipts):
+    submissions = load(receipts / "submissions.json")
+    require(len(key) == 9 and key.keys() == submissions.keys(), "incomplete study")
+    runs = [d / tag for tag in sorted(key)]
     for p in runs:
-        require(manifest(p / "repo") == load(p / "submission.json"), "changed submission")
+        expected = verified(p / "submission.json", submissions[p.name])
+        require(manifest(p / "repo") == expected, "changed submission")
+        require((p / "blind.diff").resolve() == p / "blind.diff", "linked diff")
     request = dict(submissions={p.name: (p / "blind.diff").read_text() for p in runs},
                    rubric=plan["rubric"], timeout=plan["timeout"])
     save(d / "judge-input.json", request)
@@ -278,12 +296,10 @@ def grade(d, plan):
         auto = probe(d, plan, p.name, p / "repo")
         scores[p.name] = dict(total=sum(points + auto), auto=auto, judge=points)
     save(d / "scores.json", scores)
-    print("Blind scores SHA256:", sha((d / "scores.json").read_bytes()))
+    seal(d / "scores.json", receipts / "scores.sha256")
 
 
-def report(d, plan):
-    scores = load(d / "scores.json")
-    key = load(d / "key.json")
+def report(plan, scores, key):
     require(len(key) == len(scores) == 9 and {k for k, _ in key} == set(scores), "bad key")
     medians = {}
     for label in ("minimal", "existing", "proposed"):
@@ -308,26 +324,35 @@ if __name__ == "__main__":
     parser.add_argument("phase", choices=("prepare", "run", "grade", "report"))
     parser.add_argument("study", type=Path)
     parser.add_argument("--plan", type=Path, help="required for prepare only")
+    parser.add_argument("--receipts", type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     d = args.study.resolve()
+    receipts = args.receipts.resolve()
     try:
+        require(not receipts.is_relative_to(d) and not d.is_relative_to(receipts),
+                "use a separate receipts directory")
         if args.phase == "prepare":
             require(args.plan, "supply --plan FILE")
-            prepare(d, args.plan)
+            require(not receipts.is_relative_to(Path.cwd()), "keep receipts outside the repo")
+            receipts.mkdir(mode=0o700, parents=True)
+            prepare(d, args.plan, receipts)
         else:
-            registration = load(d / "registration.json")
+            registration = verified(d / "registration.json", load(receipts / "registration.sha256"))
             plan, trees = registration["plan"], registration["trees"]
+            if args.phase == "report":
+                scores = verified(d / "scores.json", load(receipts / "scores.sha256"))
+            key = verified(d / "key.json", registration["key"])
             if args.phase != "report":
                 for p, digest in plan["inputs"].items():
                     require(sha(Path(p).read_bytes()) == digest, f"changed input: {p}")
                 for label, tree in trees.items():
                     require(manifest(d / label) == tree, f"changed tree: {label}")
             if args.phase == "run":
-                run(d, plan, trees)
+                run(d, plan, trees, dict(key), receipts)
             elif args.phase == "grade":
-                grade(d, plan)
+                grade(d, plan, dict(key), receipts)
             else:
-                report(d, plan)
+                report(plan, scores, key)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
