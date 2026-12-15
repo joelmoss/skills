@@ -10,7 +10,7 @@ Default to **audit**. Never infer permission to apply changes or run model trial
 
 | Mode | Action |
 | --- | --- |
-| `audit` | Read-only. Run `python3 "$S/scripts/inventory.py" .` and follow [the audit](references/audit.md). |
+| `audit` | Read-only. Run `python3 "$S/scripts/inventory.py" .`, adding `--memory DIR` for each verified project memory store, and follow [the audit](references/audit.md). |
 | `apply` | Audit first. Follow [the change sequence](references/apply.md) on a local branch. |
 | `experiment` | Follow [the replay protocol](references/experiment.md). Keep all evidence outside the repo. |
 | `check` | Read-only. Run the inventory with `--check`, adding `--baseline FILE` if supplied. Explain each finding and changed scope. Report missing baseline or incomplete coverage. Stop before edits. |

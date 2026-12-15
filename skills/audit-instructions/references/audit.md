@@ -3,7 +3,8 @@
 1. Inventory the actual checkout, including untracked instructions, ignored rules, local settings,
    nested overrides, skills, aliases and references. Use `--json` for the full manifest. Cross-check
    the provider paths below and repository-specific config, imports, hooks, generated rules and
-   non-Markdown specs. Report omissions. Do not execute discovered scripts or install dependencies.
+   non-Markdown specs. Pass `--memory DIR` for each project memory store you verify (see Provider
+   discovery). Report omissions. Do not execute discovered scripts or install dependencies.
 2. Map effective context per client and working directory. Trace imports and precedence. Distinguish
    observed injection, likely defaults, conditional rules, skill descriptions, full skill bodies,
    requested reads and search excerpts. Count aliases once for storage, report possible repeated
@@ -11,9 +12,15 @@
 3. Read candidate guidance. Split compound instructions into claims. Group equivalent claims across
    files and flag conflicts with file:line evidence. Check the actual command, code path, CI scope
    and tests. A configured lint that CI skips is partial coverage. Flag uncertain claims for review.
+   Read every note in an inventoried memory store in full, not only its index: a note can hold
+   rules its index line leaves out, and the two can disagree.
 4. Report a compact inventory by scope with bytes and aliases, then a ledger:
    `source:line | claim | evidence | disposition | owner or proposed check`.
-   Account for every source, including those with no actionable guidance. For a large repo keep
+   Account for every source, including those with no actionable guidance. Each memory note is its
+   own source with its own row, and so is the index. A note's disposition names one destination: a
+   shared instruction file (which one), a private or global file, keep in memory, or delete (cite
+   the file that already says it, or the code that makes it stale). Summarise a note's claim; never
+   quote secrets or personal details from it. For a large repo keep
    the full ledger in the response or an explicitly requested external report. State coverage limits.
 
 | Claim | Disposition |
@@ -41,9 +48,11 @@ instruction paths and memory switches only. Do not print secrets or dump histori
 - Cursor, Copilot and editors: check `.cursorrules`, `.cursor/rules`, `.github/copilot-instructions.md`,
   `.github/instructions`, scoped prompts, agent profiles and workspace settings.
 
-For a verified project-only memory directory pass `--memory DIR` (repeatable). Inventory metadata
-first. Only read notes in scope for the request. If access or ownership is unclear, report
-“not inspected”, not “none”. Never scan unrelated project stores. Report memory status separately.
+For each memory directory you verify belongs to this project only, pass `--memory DIR` (repeatable)
+and read every note in it. The inventory records metadata only, so reading the notes is your job.
+If access or ownership is unclear, read nothing there and report “not inspected”, not “none”.
+Never scan unrelated project stores; a shared or global store needs a separate request. Report
+memory status separately: each store, its note count, and how many notes you read.
 
 ## Drift
 
