@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Read-only instruction inventory. Save --json output to use with --baseline."""
+"""Inventory instructions. Only --save-baseline writes a snapshot."""
 
 import argparse
 from collections import Counter, defaultdict, deque
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote
 
 
@@ -285,6 +287,50 @@ def inventory(root, memories):
     }
 
 
+def baseline_dir(root):
+    """Linked worktrees share a Git common directory; independent clones do not."""
+    identity = root
+    try:
+        result = git(root, "rev-parse", "--git-common-dir", "--show-prefix")
+    except FileNotFoundError:
+        result = None
+    if result and result.returncode == 0:
+        common, prefix = os.fsdecode(result.stdout).splitlines()
+        if not prefix:
+            identity = (root / common).resolve()
+    name = identity.parent.name if identity.name == ".git" else identity.name
+    slug = re.sub(r"[^a-zA-Z0-9_.-]+", "-", name).strip(".-")[:64] or "repo"
+    key = hashlib.sha256(os.fsencode(identity)).hexdigest()[:12]
+    state = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not state.is_absolute():
+        state = Path.home() / ".local" / "state"
+    return state / "audit-instructions" / f"{slug}-{key}"
+
+
+def save_baseline(directory, report):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    path = directory / f"inventory-{stamp}.json"
+    # Publish only complete snapshots. An interrupted save must not hide the last good one.
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8") as tmp:
+        json.dump(report, tmp, indent=2, sort_keys=True)
+        tmp.write("\n")
+        tmp.flush()
+        os.link(tmp.name, path)
+    return path
+
+
+def latest_baseline(directory):
+    if directory.exists():
+        snapshots = (p for p in directory.iterdir()
+                     if re.fullmatch(r"inventory-\d{8}T\d{6}\.\d{6}Z\.json", p.name)
+                     and not p.is_symlink() and p.is_file())
+        latest = max(snapshots, default=None)
+        if latest:
+            return latest
+    raise ValueError(f"no baseline in {directory}; use --save-baseline to create one")
+
+
 def drift(report, baseline):
     old = json.loads(baseline.read_bytes())
     if not isinstance(old, dict) or old.get("version") != report["version"]:
@@ -331,12 +377,16 @@ def human(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", nargs="?", type=Path, default=Path("."))
-    parser.add_argument("--check", action="store_true", help="exit 1 on issues or baseline drift")
-    parser.add_argument("--baseline", type=Path, help="compare with a prior --json inventory")
+    parser.add_argument("--check", action="store_true", help="check against the latest snapshot or --baseline FILE")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", type=Path, help="compare with a specific prior inventory")
+    mode.add_argument("--save-baseline", action="store_true", help="save a private dated snapshot for this repository")
     parser.add_argument("--json", action="store_true", help="emit deterministic JSON")
     parser.add_argument("--memory", type=Path, action="append", default=[],
                         help="extra memory directory (repeatable; metadata only)")
     args = parser.parse_args()
+    if args.save_baseline and args.check:
+        parser.error("--check is read-only; run --save-baseline separately")
     try:
         root = args.repo.resolve(strict=True)
         memories = sorted({m.resolve(strict=True) for m in args.memory})
@@ -345,8 +395,18 @@ def main():
         if any(root.is_relative_to(m) for m in memories):
             raise ValueError("memory directory cannot contain the repository")
         report = inventory(root, memories)
-        if args.baseline:
-            report["drift"] = drift(report, args.baseline)
+        baseline = args.baseline
+        if args.save_baseline or (args.check and not baseline):
+            directory = baseline_dir(root)
+            if directory.is_symlink() or any(directory.resolve().is_relative_to(d) for d in [root, *memories]):
+                raise ValueError(f"baseline directory must be outside the repo and memory stores: {directory}")
+            if args.save_baseline:
+                print(f"Saved baseline: {save_baseline(directory, report)}", file=sys.stderr)
+            else:
+                baseline = latest_baseline(directory)
+        if baseline:
+            print(f"Comparing with: {baseline}", file=sys.stderr)
+            report["drift"] = drift(report, baseline)
         if args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:

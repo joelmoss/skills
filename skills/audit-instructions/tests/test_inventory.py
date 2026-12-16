@@ -1,7 +1,9 @@
 import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -50,6 +52,64 @@ class InventoryTest(unittest.TestCase):
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.root), *args], check=True)
+
+    def run_inventory(self, *args, status=0, root=None):
+        env = dict(os.environ, XDG_STATE_HOME=str(self.state))
+        result = subprocess.run([sys.executable, script, root or self.repo, "--json", *args],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, status, result.stderr or result.stdout)
+        return result
+
+    def test_baselines_are_private_dated_and_selected_by_name(self):
+        self.state = self.root / "state"
+        self.repo = self.write("repo/AGENTS.md", "first").parent
+        memory = self.root / "memory"
+        memory.mkdir()
+        args = ["--memory", memory]
+        self.assertIn("no baseline", self.run_inventory("--check", status=2).stderr)
+        self.run_inventory("--check", "--save-baseline", status=2)
+        self.assertFalse(self.state.exists())
+
+        self.run_inventory("--save-baseline", *args)
+        first, = self.state.glob("audit-instructions/repo-*/inventory-*.json")
+        self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(first.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(first.read_bytes())["memory_dirs"], [str(memory)])
+        self.run_inventory("--check", status=1)  # Omitting even an empty store changes scope.
+        self.write("repo/AGENTS.md", "second")
+        self.run_inventory("--check", *args, status=1)
+        self.run_inventory("--save-baseline", *args)
+        latest, = set(first.parent.iterdir()) - {first}
+        os.utime(first, (2000000000, 2000000000))
+        (first.parent / "unrelated.json").write_text("not an inventory")
+        checked = self.run_inventory("--check", *args)
+        self.assertIn(str(latest), checked.stderr)
+        self.assertEqual(json.loads(checked.stdout)["drift"], [])
+        self.run_inventory("--check", "--baseline", first, *args, status=1)
+
+    def test_linked_worktree_shares_history_but_same_named_repo_does_not(self):
+        self.repo = self.root / "project"
+        self.repo.mkdir()
+        self.git("init", "-q", "project")
+        self.git("-C", "project", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                 "commit", "-q", "--allow-empty", "-m", "base")
+        self.git("-C", "project", "worktree", "add", "-q", "--detach", "../linked")
+        self.state = self.root / "state"
+        self.run_inventory("--save-baseline")
+        self.run_inventory("--check", root=self.root / "linked")
+        self.git("init", "-q", "other/project")
+        self.assertIn("no baseline", self.run_inventory(
+            "--check", root=self.root / "other/project", status=2).stderr)
+
+    def test_snapshots_stay_outside_repo_and_memory(self):
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        memory = self.root / "memory"
+        memory.mkdir()
+        for parent in (self.repo, memory):
+            self.state = parent / "state"
+            self.run_inventory("--save-baseline", "--memory", memory, status=2)
+            self.assertFalse(self.state.exists())
 
     def test_gitlinks_pruned_before_walk_and_link_resolution(self):
         self.git("init", "-q")

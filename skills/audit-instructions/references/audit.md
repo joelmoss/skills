@@ -56,7 +56,19 @@ memory status separately: each store, its note count, and how many notes you rea
 
 ## Drift
 
-An explicitly requested snapshot is `python3 "$S/scripts/inventory.py" . --json > "$EXTERNAL_FILE"`.
-Use the same inputs for subsequent checks. A baseline change warrants review, not automatic
-rejection of new guidance. For a clean result state what was tested. A mechanical check cannot
-detect every contradiction, stale fact or change in provider loading behaviour.
+Run `python3 "$S/scripts/inventory.py" .` with the same verified `--memory DIR` inputs each time.
+Use `--save-baseline` only when asked to save or refresh. It preserves older snapshots. Verify
+with a separate `--check` and confirm the selected path matches the one just saved.
+
+The helper stores private UTC snapshots under
+`${XDG_STATE_HOME:-$HOME/.local/state}/audit-instructions/<repo>-<short-id>/`. Linked Git
+worktrees share a history. Independent clones and non-Git roots have separate histories.
+Moving a repository can change its ID. Use the helper instead of redirecting `--json`.
+
+`--check` selects the latest dated snapshot. Exit 1 means issues or drift; exit 2 means the
+comparison could not run. If there is no baseline, report the expected directory and offer to
+save one. Never create one during a check. Use `--baseline FILE` for an explicitly requested
+older or legacy inventory. Verify memory ownership independently of paths recorded in a snapshot.
+
+Review changed guidance on its merits. For a clean result state what was tested. A mechanical
+check cannot detect every contradiction, stale fact or change in provider loading behaviour.
