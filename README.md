@@ -8,12 +8,29 @@ Personal agent skills for Claude Code and Codex, in the shared `SKILL.md` format
 npx skills add joelmoss/skills -g -a claude-code -a codex
 ```
 
-To edit in place on this machine, install from the local checkout instead, so the
-installed skills link back to this working copy:
+## Edit skills in place on macOS
+
+Use this instead of `npx skills add` if you want edits in the checkout to take
+effect immediately. Clone the repo at `~/dev/skills`, then run:
 
 ```sh
-npx skills add ~/dev/skills -g -a claude-code -a codex
+cd ~/dev/skills
+label=com.joelmoss.link-personal-skills
+plist="$HOME/Library/LaunchAgents/$label.plist"
+mkdir -p "$HOME/.local/bin" "$HOME/Library/LaunchAgents"
+install -m 755 macos/link-personal-skills "$HOME/.local/bin/"
+sed "s|@HOME@|$HOME|g" "macos/$label.plist.in" > "$plist"
+launchctl bootstrap "gui/$(id -u)" "$plist"
 ```
+
+The LaunchAgent runs at login, when the `skills/` directory changes and once
+a minute to catch `SKILL.md` files added after their folders. It links each
+skill into `~/.agents/skills/` and links `~/.claude/skills/` entries through
+that shared directory. It never replaces existing files or conflicting links.
+Run `~/.local/bin/link-personal-skills` manually to see any conflicts.
+
+To update the automation, run `launchctl bootout "gui/$(id -u)/com.joelmoss.link-personal-skills"`
+before repeating the installation. Changes to skills need no reinstall.
 
 ## Layout
 

@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+shared="$HOME/.agents/skills"
+claude="$HOME/.claude/skills"
+mkdir -p "$shared" "$claude"
+
+link_skill() {
+    target=$1
+    directory=$2
+    dest="$directory/${target##*/}"
+    if [ -L "$dest" ] && [ "$dest" -ef "$target" ]; then
+        return 0
+    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+        printf 'Skipping existing path: %s\n' "$dest" >&2
+        return 1
+    fi
+    ln -s "$target" "$directory/"
+}
+
+for skill in "$HOME"/dev/skills/skills/*; do
+    [ -f "$skill/SKILL.md" ] && [ ! -L "$skill" ] || continue
+    link_skill "$skill" "$shared" || continue
+    link_skill "$shared/${skill##*/}" "$claude" || continue
+done
