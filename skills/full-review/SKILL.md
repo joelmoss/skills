@@ -1,9 +1,9 @@
 ---
-name: review
-description: Review a branch with Claude Code, Codex and Matt Pocock's standards and spec checks. Split larger diffs among additional reviewers by code area, then triage all findings together. Use before opening a PR, when the user asks for /review or a full review of a branch, or when a second round of PR-bot findings lands in code the earlier fixes didn't touch.
+name: full-review
+description: Use when the user requests a full branch review or asks to review a completed feature, a high-risk change, or readiness to ship. Check committed changes with Claude Code, Codex, and separate standards and spec reviews. Verify bug findings independently before triage.
 ---
 
-# Review
+# Full review
 
 Review the whole branch for bugs, standards and spec compliance. Add area reviews for larger diffs. Check the evidence for each bug before deciding what to do. Review only. Never fix or push.
 
