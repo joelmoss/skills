@@ -22,7 +22,7 @@ Pass `REVIEW_HOST` explicitly so a parent session's environment can't change the
 Use the agents, permissions and model controls the current session offers. Keep the review steps the same across hosts.
 
 - For area reviews, choose a read-only code reviewer. For Standards, Spec and verification, choose fresh agents that can read the pinned code and return the requested report. A bug finder that only reports defects can't report a refutation.
-- In OMP, use `reviewer` for area reviews (bundled role `@slow`). Use a compatible verifier if available, otherwise a general `task` agent with a read-only brief for verification. Use general agents for Standards and Spec. Let OMP resolve roles and user overrides through the agent definitions. A role alias isn't a per-call model ID.
+- In OMP, dispatch `reviewer` for area reviews and `finding-verifier` for verification. Let OMP resolve their model roles (`@slow` and `@verifier`) and user overrides. Pass only the agent name, not a model. If the verifier is missing or can't start, use a fresh general `task` agent with the read-only brief in step 6. Use general agents for Standards and Spec.
 - Prefer a capable verifier from a different model family when the host offers that choice. Compare actual models, not CLI or role names. If either model is unknown, use a fresh context and report the family comparison as unknown. Never infer that models match because you couldn't choose them. Reserve lightweight agents for mechanical work.
 - Run independent jobs together within the host's limits. Use batches or waves where available. If delegation is unavailable or refused, do the remaining work inline and say which checks lacked independent verification. Never change host settings.
 
