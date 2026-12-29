@@ -33,6 +33,11 @@
 # answer it: bots review incrementally, so ✅ on a later push means nothing new, not that the earlier
 # finding was handled. Copilot is exempt: its findings arrive as threads, and its body is an overview.
 #
+# Bot-authored PRs (Dependabot's, say): the author never answers a review, so whoever `gh` is signed
+# in as answers for it, wherever "the PR author" is above. Their reply in a review thread also
+# answers earlier reviews from the reviewer who opened that thread. A PR comment that is only a
+# command (`@dependabot …`, `/oscar review`) answers nothing. PRs written by people ignore all this.
+#
 # Notes: a check that completed neutral or skipped passes, but its description can say why (a bot's
 # review delayed or failed, so nothing was reviewed). Each one with a description is listed after
 # the verdict as `note:`, without changing it, so whoever merges can read it first.
@@ -80,18 +85,21 @@ fi
 owner=${repo%%/*} name=${repo#*/}
 
 pr=$(gh api graphql -F n="$n" -f o="$owner" -f r="$name" -f query='
-  query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){
-    state isDraft mergeStateStatus headRefOid baseRefName author{login}
+  query($o:String!,$r:String!,$n:Int!){viewer{login} repository(owner:$o,name:$r){pullRequest(number:$n){
+    state isDraft mergeStateStatus headRefOid baseRefName author{__typename login}
     commits(last:1){nodes{commit{committedDate}}}
-    reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{author{login}}}}}
+    reviewThreads(first:100){nodes{isResolved comments(first:50){nodes{author{login} createdAt}}}}
     reviews(last:100){nodes{author{login} commit{oid} state body submittedAt}}
     reviewRequests(first:20){nodes{requestedReviewer{
       ... on User{login} ... on Bot{login} ... on Team{slug}}}}
     comments(last:50){nodes{author{__typename login} createdAt body}}
     reactions(last:50,content:THUMBS_UP){nodes{user{login} createdAt}}
-  }}}' --jq '.data.repository.pullRequest' 2>&1) || die "GraphQL query failed: $pr"
+  }}}' --jq '.data.viewer.login as $v |
+  .data.repository.pullRequest | if . then .viewer = $v else . end' 2>&1) || die "GraphQL query failed: $pr"
 [ "$pr" != null ] || die "$repo#$n not found"
 q() { jq -r "$1" <<<"$pr"; }
+# Whose replies answer a review: the author's, plus the signed-in user's when the author is a bot.
+answerers=$(q '[.author.login] + (if .author.__typename == "Bot" then [.viewer] else [] end)|tojson')
 
 state=$(q .state)
 head=$(q .headRefOid)
@@ -160,11 +168,12 @@ if [ "$codex_flag" = 1 ] || [ "$codex_seen" = true ]; then
   elif [ "$codex_status" != completed ]; then
     codex_s=codex:$codex_status missing+=("codex (${codex_status:-not started})")
   elif [ "$codex_open" = true ]; then
-    # Declined: Codex opened at least one thread, and every one is resolved with an author reply.
-    codex_declined=$(jq -r --arg c "$CODEX_LOGIN_RE" '.author.login as $a |
+    # Declined: Codex opened at least one thread, and every one is resolved with a reply from the
+    # author (or whoever answers for a bot author).
+    codex_declined=$(jq -r --arg c "$CODEX_LOGIN_RE" --argjson me "$answerers" '
       [.reviewThreads.nodes[]|select((.comments.nodes[0].author.login // "")|test($c))] as $t |
       ($t|length) > 0 and all($t[]; .isResolved
-        and any(.comments.nodes[1:][]; .author.login==$a))' <<<"$pr")
+        and any(.comments.nodes[1:][]; .author.login|IN($me[])))' <<<"$pr")
     if [ "$codex_declined" = true ]; then
       codex_s=codex:declined
       [ "$accept_declined" = 1 ] ||
@@ -180,23 +189,28 @@ fi
 
 open_threads=$(q '[.reviewThreads.nodes[]|select(.isResolved|not)]|length')
 requested=$(q '[.reviewRequests.nodes[].requestedReviewer|(.login // .slug)]|join(",")')
-# PR comments (not review threads) since the head commit, from people other than the author. Bot
+# PR comments (not review threads) since the head commit, from people other than the answerers. Bot
 # accounts are skipped: their PR comments are boilerplate (Shortcut links, Dependabot notices),
 # and review bots raise findings as review threads, which are counted above.
-new_comments=$(jq -r '(.commits.nodes[0].commit.committedDate) as $t | .author.login as $a |
-  [.comments.nodes[]|select(.createdAt > $t and .author.login != $a
+new_comments=$(jq -r --argjson me "$answerers" '(.commits.nodes[0].commit.committedDate) as $t |
+  [.comments.nodes[]|select(.createdAt > $t and (.author.login|IN($me[])|not)
     and .author.__typename != "Bot")]|length' <<<"$pr")
 # Reviewers with a review that needs an answer (see the header).
 review_bodies=$(jq -r --arg cp "$COPILOT_LOGIN" --arg cx "$CODEX_LOGIN_RE" '.author.login as $a |
-  ([.comments.nodes[]|select(.author.login==$a)|.createdAt]|max) as $replied |
+  (.author.__typename == "Bot") as $bot | .viewer as $v |
+  [.comments.nodes[]|select(.author.login==$a or ($bot and .author.login==$v
+    and (.body|test("^\\s*(@dependabot\\b|/[a-z])")|not)))|.createdAt] as $commented |
+  [.reviewThreads.nodes[].comments.nodes|select($bot)|.[0].author.login as $opener
+    |.[1:][]|select(.author.login==$v)|{$opener, at: .createdAt}] as $thread_replies |
   [.reviews.nodes[]|select(.author.login!=$a and .author.login!=$cp
     and ((.author.login // "")|test($cx)|not))] as $rs |
   ([$rs[]|select(.state=="CHANGES_REQUESTED" or .state=="APPROVED")]|group_by(.author.login)
     |map(max_by(.submittedAt))) as $verdicts |
   ([$verdicts[]|select(.state=="CHANGES_REQUESTED")|.author.login]
    + [$rs[]|select(.state=="COMMENTED" and (.body|test("\\S"))
-        and (.body|ltrimstr("\n")|startswith("✅")|not)
-        and ($replied==null or .submittedAt > $replied)) as $r
+        and (.body|ltrimstr("\n")|startswith("✅")|not)) as $r
+      |($commented + [$thread_replies[]|select(.opener==$r.author.login)|.at]|max) as $replied
+      |select($replied==null or $r.submittedAt > $replied)
       |select(any($verdicts[]; .author.login==$r.author.login and .state=="APPROVED"
         and .submittedAt > $r.submittedAt)|not)|$r.author.login])|unique|join(",")' <<<"$pr")
 notes=$(jq -r '[.[]|select(.bucket=="skipping" and (.description//"")!="")
